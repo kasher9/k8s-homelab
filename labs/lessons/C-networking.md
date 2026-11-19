@@ -1,0 +1,269 @@
+# Part C: Services & Networking (20%)
+
+> Workbook tasks C1–C5 · Run on: `cp1` (curl tests from WSL) · Needs: B1's `web` Deployment and Service
+
+---
+
+## C1: Service types and endpoints
+> Curriculum SN-3
+
+**In this section you will learn** how each Service type builds on the one before
+(ClusterIP, then NodePort, then LoadBalancer), how Services find their pods through
+EndpointSlices, and why a LoadBalancer stays `<pending>` on your own VMs.
+
+### Step 1: ClusterIP, reachable only inside the cluster
+```bash
+kubectl get svc web
+kubectl get endpointslices -l kubernetes.io/service-name=web -o wide
+kubectl run curl --image=busybox:1.37 --rm -it --restart=Never -- wget -qO- http://web | head -4
+```
+Compare the EndpointSlice IPs with `kubectl get pods -l app=web -o wide`.
+
+### Step 2: NodePort, a port on every node
+```bash
+kubectl expose deployment web --name=web-np --type=NodePort --port=80
+kubectl get svc web-np
+```
+From your **WSL shell**, using the port in the `80:3xxxx` column:
+```bash
+curl -sI http://<w1-ip>:<nodeport> | head -1
+curl -sI http://<cp1-ip>:<nodeport> | head -1
+```
+**Check:** both return `200 OK`, even via `cp1`, which isn't running any web pods.
+
+### Step 3: LoadBalancer
+```bash
+kubectl expose deployment web --name=web-lb --type=LoadBalancer --port=80
+kubectl get svc web-lb
+```
+**Check:** `EXTERNAL-IP` stays `<pending>`, but it still has a ClusterIP and a NodePort.
+
+**Answer before moving on:** Why does it stay pending here but work on EKS? Name one project
+that fixes this on bare VMs, and say what it would need from your `10.97.0.0/24` network.
+Why did the NodePort answer on `cp1`?
+
+---
+
+## C2: CoreDNS
+> Curriculum SN-6
+
+**In this section you will learn** how pods find Services by name, the full DNS name format,
+and how to customise CoreDNS.
+
+### Step 1: Resolve names from a pod
+```bash
+kubectl run dns --image=busybox:1.37 --rm -it --restart=Never -- sh
+```
+Inside the pod:
+```sh
+cat /etc/resolv.conf
+nslookup web
+nslookup web.default
+nslookup web.default.svc.cluster.local
+exit
+```
+Note the `nameserver` IP (it's in your `172.20.0.0/16` range) and the `search` line. Then
+match the nameserver to `kubectl -n kube-system get svc kube-dns`.
+
+### Step 2: Add a custom host entry
+```bash
+kubectl -n kube-system edit configmap coredns
+```
+Inside the `.:53 {` block, just above the `forward` line, add:
+```
+hosts {
+   10.97.0.250 legacy.lab
+   fallthrough
+}
+```
+CoreDNS reloads its config by itself within about a minute. Then:
+```bash
+kubectl run dns --image=busybox:1.37 --rm -it --restart=Never -- nslookup legacy.lab
+```
+**Check:** it returns `10.97.0.250`. If it doesn't, check `kubectl -n kube-system logs -l k8s-app=kube-dns`.
+
+**Answer before moving on:** Why does `nslookup web` work from the `default` namespace but
+not from `team-a`? What's the `fallthrough` line for?
+
+---
+
+## C3: Network Policies
+> Curriculum SN-2
+
+**In this section you will learn** how to deny all traffic to a namespace, then allow only
+specific traffic, and the YAML indentation mistake that turns "AND" into "OR".
+
+### Step 1: An app in team-b
+```bash
+kubectl create namespace team-a --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace team-b --dry-run=client -o yaml | kubectl apply -f -
+kubectl create deployment api -n team-b --image=nginx:1.27
+kubectl expose deployment api -n team-b --port=80
+```
+Before any policy, everything can reach it:
+```bash
+kubectl run t --image=busybox:1.37 --rm -it --restart=Never -- wget -qO- -T2 http://api.team-b | head -1
+```
+
+### Step 2: Deny all ingress to team-b
+```bash
+cat <<EOF | kubectl apply -n team-b -f -
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-ingress }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+EOF
+```
+Run the same `wget` test again. **Check:** it times out.
+
+### Step 3: Allow only frontends from team-a
+```bash
+cat <<EOF | kubectl apply -n team-b -f -
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-team-a-frontend }
+spec:
+  podSelector:
+    matchLabels: { app: api }
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: team-a }
+      podSelector:
+        matchLabels: { role: frontend }
+    ports:
+    - { protocol: TCP, port: 80 }
+EOF
+```
+Look closely: `namespaceSelector` and `podSelector` are in the **same** list item (only one `-`).
+
+### Step 4: Prove allowed *and* denied
+```bash
+# allowed: team-a + role=frontend
+kubectl run fe -n team-a --labels=role=frontend --image=busybox:1.37 --rm -it --restart=Never -- wget -qO- -T2 http://api.team-b | head -1
+# denied: team-a, no label
+kubectl run other -n team-a --image=busybox:1.37 --rm -it --restart=Never -- wget -qO- -T2 http://api.team-b
+# denied: right label, wrong namespace
+kubectl run fe --labels=role=frontend --image=busybox:1.37 --rm -it --restart=Never -- wget -qO- -T2 http://api.team-b
+```
+**Check:** only the first returns HTML.
+
+**Answer before moving on:** What would the policy allow if you put a `-` in front of
+`podSelector` as well, making two list items? Why does the deny-all policy not break DNS for
+team-b's own pods? (Hint: which direction is DNS traffic from their point of view?)
+
+---
+
+## C4: Ingress
+> Curriculum SN-5
+
+**In this section you will learn** how an Ingress controller routes HTTP paths to different
+Services. ingress-nginx has been retired, so you'll use Traefik. The Ingress resource you
+write is the same whichever controller runs it.
+
+### Step 1: Install Traefik on a fixed NodePort
+```bash
+helm repo add traefik https://traefik.github.io/charts
+helm install traefik traefik/traefik --version 42.4.1 -n traefik --create-namespace \
+  --set service.spec.type=NodePort --set ports.web.nodePort=30080
+kubectl get ingressclass
+```
+
+### Step 2: Two small apps
+`http-echo` replies with whatever text you give it:
+```bash
+kubectl run app1 --image=hashicorp/http-echo:1.0 -- -text=app1
+kubectl run app2 --image=hashicorp/http-echo:1.0 -- -text=app2
+kubectl expose pod app1 --port=5678
+kubectl expose pod app2 --port=5678
+```
+
+### Step 3: The Ingress
+```bash
+kubectl create ingress apps --class=traefik \
+  --rule="/app1*=app1:5678" --rule="/app2*=app2:5678"
+kubectl get ingress apps -o yaml | grep -A12 'rules:'
+```
+The `*` makes the path type `Prefix` instead of `Exact`.
+
+**Check, from WSL:**
+```bash
+curl http://<w1-ip>:30080/app1
+curl http://<w1-ip>:30080/app2
+```
+
+**Answer before moving on:** What's the difference between the Ingress *resource* and the
+Ingress *controller*? What happens to an Ingress with no `ingressClassName` if no class is
+marked default?
+
+---
+
+## C5: Gateway API
+> Curriculum SN-4
+
+**In this section you will learn** Gateway API, the successor to Ingress. It splits
+responsibilities into GatewayClass (which implementation to use), Gateway (the listener,
+owned by the platform team) and HTTPRoute (the routing rules, owned by app teams). You'll
+split traffic 80/20 between two apps.
+
+### Step 1: Install Envoy Gateway
+This also installs the Gateway API CRDs. Free some RAM first by removing Traefik:
+```bash
+helm uninstall traefik -n traefik
+helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 \
+  -n envoy-gateway-system --create-namespace
+kubectl get crd | grep gateway.networking
+```
+
+### Step 2: GatewayClass and Gateway
+```bash
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: { name: eg }
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: { name: eg }
+spec:
+  gatewayClassName: eg
+  listeners:
+  - { name: http, protocol: HTTP, port: 80 }
+EOF
+kubectl get gateway eg
+```
+
+### Step 3: An HTTPRoute with weights
+```bash
+cat <<EOF | kubectl apply -f -
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: split }
+spec:
+  parentRefs: [{ name: eg }]
+  rules:
+  - backendRefs:
+    - { name: app1, port: 5678, weight: 80 }
+    - { name: app2, port: 5678, weight: 20 }
+EOF
+```
+
+### Step 4: Find the port and test
+Envoy Gateway creates a LoadBalancer Service for the Gateway. Like in C1, it stays
+pending but gets a NodePort:
+```bash
+kubectl -n envoy-gateway-system get svc -l gateway.envoyproxy.io/owning-gateway-name=eg
+```
+From WSL:
+```bash
+for i in $(seq 50); do curl -s http://<w1-ip>:<nodeport>/; done | sort | uniq -c
+```
+**Check:** roughly 40 `app1` and 10 `app2`.
+
+**Answer before moving on:** In Ingress, how would you do an 80/20 split? Which Gateway API
+object would a platform team own, and which would an app team own? Why is that split useful?

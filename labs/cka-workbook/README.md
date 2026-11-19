@@ -1,4 +1,7 @@
-# CKA workbook (manual mode)
+# CKA workbook (exam mode)
+
+Learn each task first with its [guided lesson](../lessons/README.md). Then come back here,
+restore a VM snapshot, and do the task again **without the lesson**.
 
 Every task maps to a line in the official CKA curriculum (exam is on **Kubernetes v1.37**,
 see [training.linuxfoundation.org](https://training.linuxfoundation.org/certification/certified-kubernetes-administrator-cka/)).
@@ -7,7 +10,7 @@ There are **no solutions here on purpose**.
 ## Rules
 
 1. **Only kubernetes.io/docs, helm.sh/docs and the tool's own `--help`.** That's all the exam
-   allows. Don't open `cluster/kubeadm/README.md` (it's an answer key) or ask an AI for commands.
+   allows. Don't open the lessons or `cluster/kubeadm/README.md` (they're answer keys) or ask an AI for commands.
 2. **Type everything.** No copy-pasting from the docs. The point is muscle memory.
 3. **Prefer imperative + `--dry-run=client -o yaml`**, then edit the YAML. Use `kubectl explain`
    instead of guessing field names.

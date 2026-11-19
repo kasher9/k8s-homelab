@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Breaks the kind cluster in one of several ways. Fix it without reading this file.
+# Breaks the cluster in your current kubectl context. Fix it without reading this file.
 set -euo pipefail
-kubectl config use-context kind-homelab >/dev/null
+echo "Using context: $(kubectl config current-context)"
 NS=drill
 kubectl create ns $NS --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
