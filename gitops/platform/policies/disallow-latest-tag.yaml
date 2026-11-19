@@ -1,0 +1,23 @@
+# Audit mode: reports violations without blocking. Switch to Enforce once clean.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: disallow-latest-tag
+spec:
+  validationFailureAction: Audit
+  background: true
+  rules:
+    - name: require-pinned-tag
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaceSelector:
+                matchExpressions:
+                  - { key: tenant, operator: Exists }
+      validate:
+        message: "Images must use a pinned tag, not ':latest' or no tag."
+        pattern:
+          spec:
+            containers:
+              - image: "*:* & !*:latest"

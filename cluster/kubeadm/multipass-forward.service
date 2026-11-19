@@ -1,0 +1,22 @@
+# Docker sets the iptables FORWARD policy to DROP. With br_netfilter loaded
+# (kind/Docker load it), traffic on the Multipass bridge goes through FORWARD
+# too, so VMs can't reach each other or the internet. This allows that bridge.
+#
+# Install:
+#   sudo cp cluster/kubeadm/multipass-forward.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now multipass-forward
+[Unit]
+Description=Allow forwarding for the Multipass bridge (Docker sets FORWARD to DROP)
+After=docker.service snap.multipass.multipassd.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -C FORWARD -i mpqemubrzone1 -j ACCEPT 2>/dev/null || iptables -I FORWARD -i mpqemubrzone1 -j ACCEPT'
+ExecStart=/bin/sh -c 'iptables -C FORWARD -o mpqemubrzone1 -j ACCEPT 2>/dev/null || iptables -I FORWARD -o mpqemubrzone1 -j ACCEPT'
+ExecStop=-/sbin/iptables -D FORWARD -i mpqemubrzone1 -j ACCEPT
+ExecStop=-/sbin/iptables -D FORWARD -o mpqemubrzone1 -j ACCEPT
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+# 1 control plane + 2 workers. Default CNI is disabled so we install Cilium
+# ourselves (NetworkPolicies need a CNI that enforces them).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: homelab
+networking:
+  disableDefaultCNI: true
+  podSubnet: 10.244.0.0/16
+  serviceSubnet: 10.96.0.0/12
+nodes:
+  - role: control-plane
+  - role: worker
+    labels:
+      team: platform
+  - role: worker
+    labels:
+      team: apps
