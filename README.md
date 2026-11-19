@@ -22,10 +22,12 @@ and as a portfolio of real platform-engineering work.
 ./bootstrap/bootstrap.sh
 ```
 
-Then push this repo to GitHub so Argo CD can read it:
+Then push this repo to GitHub so Argo CD can read it. The repo is private, so Argo CD
+connects over SSH with a read-only deploy key. Create the key and its `repo-homelab` Secret
+first (see `labs/lessons/P2-01-bootstrap.md`, Step 4), then:
 
 ```bash
-./bootstrap/set-repo.sh https://github.com/<you>/k8s-homelab.git
+./bootstrap/set-repo.sh git@github.com:<you>/k8s-homelab.git
 git add -A && git commit -m "Initial platform" && git push -u origin main
 kubectl apply -f gitops/root-app.yaml
 ```
@@ -40,6 +42,7 @@ cluster/kind/     kind config for the local cluster
 cluster/kubeadm/  notes for building a real cluster by hand (Phase 1)
 gitops/apps/      one Argo CD Application per platform component
 gitops/platform/  our own manifests: tenants, policies
+labs/lessons/     step-by-step lessons: CKA tracks A–E, then Phase 2 platform (P2-*)
 labs/break-fix/   troubleshooting drills (CKA ~30% troubleshooting)
 docs/incidents/   write-ups of things that broke and how they were fixed
 ROADMAP.md        checklist of what to build next
