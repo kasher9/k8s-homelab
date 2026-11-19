@@ -27,6 +27,19 @@ Work down the layers. Stop at the first one that looks wrong:
 | 6. Traffic | `kubectl get endpointslices`, `kubectl get netpol -A` | empty endpoints, a policy in the way |
 | 7. The node | `ssh` + `systemctl status kubelet`, `journalctl -u kubelet`, `crictl ps -a` | when the API itself is down |
 
+**What the commands do:**
+- **Layer 4:** `describe pod` prints the pod's spec and status plus its recent *Events*:
+  what the scheduler, kubelet and controllers did with it (scheduled, pulled image, failed
+  probe, couldn't schedule because...). Events expire after about an hour.
+- **Layer 5:** `logs` prints the container's stdout/stderr. `--previous` shows the output of
+  the *last* run of the container, for when it has crashed and restarted.
+- **Layer 6:** empty EndpointSlices mean a Service's selector matches no Ready pods.
+  `get netpol -A` lists NetworkPolicies in all namespaces (`-A` = `--all-namespaces`).
+- **Layer 7:** `systemctl status kubelet` shows whether the service is running, plus its
+  last few log lines. `journalctl -u kubelet` shows the kubelet's full log (`-u` = unit);
+  add `-f` to follow it live. `crictl ps -a` lists containers *including exited ones*, which
+  is how you find a control plane component that keeps crashing.
+
 When `kubectl` itself fails ("connection refused"), skip to layer 7 on `cp1`.
 
 ### Drills on a kind cluster (drills 1–6)
@@ -35,6 +48,10 @@ When `kubectl` itself fails ("connection refused"), skip to layer 7 on `cp1`.
 kubectl config use-context kind-lab
 ./labs/break-fix/break.sh 1
 ```
+**What it does:** `use-context` points kubectl at the kind cluster, so that's the one the
+script breaks. `break.sh 1` applies drill number 1. Run it from the repo root, since the path
+is relative.
+
 Fix it using the routine, without reading `break.sh`. Then `./labs/break-fix/break.sh reset`.
 
 ### Drills on the kubeadm cluster (drills 7–11)
@@ -59,11 +76,23 @@ kubectl top pods -A --sort-by=memory | head -6
 kubectl top pods -A --sort-by=cpu | head -6
 kubectl top pod <pod> --containers
 ```
+**What it does:**
+- `top nodes` shows each node's current CPU and memory use, in absolute units and as a
+  percentage of what the node can allocate.
+- `top pods -A --sort-by=memory` lists pods in all namespaces, heaviest first. `head -6` is
+  the header line plus the top 5.
+- `--containers` breaks one pod's usage down per container.
+- These numbers are short averages that metrics-server collects from the kubelets every
+  few seconds, not exact real-time figures.
 
 ### Step 2: Usage vs requests
 ```bash
 kubectl describe node w1 | sed -n '/Allocated resources/,/Events/p'
 ```
+**What it does:** prints the `Allocated resources` section of the node report (see A3 for the
+`sed` range trick). It shows the *sum of requests and limits* of all pods on the node,
+as a share of the node's allocatable capacity.
+
 **Check:** compare the requested CPU % here with the live % from `kubectl top nodes`.
 
 **Answer before moving on:** A node shows 30% CPU in `top` but new pods are `Pending` with
@@ -86,6 +115,14 @@ sleep 20; kubectl get pod crashy
 kubectl logs crashy
 kubectl logs crashy --previous
 ```
+**What it does:**
+- The pod prints two lines and exits with status 1 (failure). `kubectl run` creates pods
+  with `restartPolicy: Always`, so the kubelet keeps restarting it, waiting longer each
+  time (*CrashLoopBackOff*).
+- `sleep 20` (in your shell) gives it time to crash at least once.
+- `logs crashy` shows the *current* run, which may have only just started.
+  `logs --previous` shows the run before it, which got all the way to the error.
+
 **Check:** `--previous` shows `fatal: config missing` from the run that died.
 
 ### Step 2: Multi-container pods
@@ -103,6 +140,13 @@ kubectl logs duo
 kubectl logs duo -c sidecar --tail=3
 kubectl logs duo --all-containers --prefix
 ```
+**What it does:**
+- The pod has two containers: nginx, and a busybox loop that prints `tick` every 5 seconds.
+- `logs duo` with no `-c` uses the pod's default container (the first one, unless the pod
+  has a `kubectl.kubernetes.io/default-container` annotation), and tells you so.
+- `-c sidecar` picks a container by name; `--tail=3` shows only the last 3 lines.
+- `--all-containers` shows every container's logs; `--prefix` labels each line with the
+  pod and container it came from.
 
 ### Step 3: Logs below Kubernetes (on cp1)
 ```bash
@@ -111,6 +155,14 @@ sudo crictl ps -a --name kube-apiserver
 sudo crictl logs --tail 20 <container-id>
 ls /var/log/pods/ | head
 ```
+**What it does:**
+- `journalctl -u kubelet --since "10 min ago"` shows the kubelet's log for the last 10
+  minutes. `--no-pager` prints straight out instead of opening `less`, so it can be piped.
+- `crictl ps -a --name kube-apiserver` lists API server containers, including exited ones;
+  copy a container ID from it.
+- `crictl logs --tail 20 <id>` shows that container's last 20 log lines.
+- `ls /var/log/pods/ | head` lists the first few entries in that directory.
+
 **Check:** you can explain which of these still work if the API server is down, and which
 work if the kubelet is down too.
 

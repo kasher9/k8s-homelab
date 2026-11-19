@@ -14,9 +14,10 @@ Give each 4 GB if kind isn't running at the same time.
 | w2 | worker | 2 / 2G / 15G |
 
 ```bash
-multipass launch 24.04 -n cp1 -c 2 -m 3G -d 20G
-multipass launch 24.04 -n w1  -c 2 -m 2G -d 15G
-multipass launch 24.04 -n w2  -c 2 -m 2G -d 15G
+# cloud-init.yaml switches apt to a mirror this network can reach (see the file's header)
+multipass launch 24.04 -n cp1 -c 2 -m 3G -d 20G --cloud-init cluster/kubeadm/cloud-init.yaml
+multipass launch 24.04 -n w1  -c 2 -m 2G -d 15G --cloud-init cluster/kubeadm/cloud-init.yaml
+multipass launch 24.04 -n w2  -c 2 -m 2G -d 15G --cloud-init cluster/kubeadm/cloud-init.yaml
 
 multipass list                 # status + IPs
 multipass shell cp1            # log in

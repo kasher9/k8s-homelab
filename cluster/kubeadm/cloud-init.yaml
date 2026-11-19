@@ -1,0 +1,12 @@
+#cloud-config
+# archive.ubuntu.com / security.ubuntu.com time out on TCP from this network
+# (ping works). Without this, cloud-init hangs on apt-get update and
+# `multipass launch` sits at "Waiting for initialization".
+# Check if it's fixed: curl -4 -m 8 -I http://archive.ubuntu.com
+apt:
+  primary:
+    - arches: [default]
+      uri: http://azure.archive.ubuntu.com/ubuntu
+  security:
+    - arches: [default]
+      uri: http://azure.archive.ubuntu.com/ubuntu

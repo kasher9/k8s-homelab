@@ -33,6 +33,16 @@ spec:
     automated: { prune: true, selfHeal: true }
     syncOptions: [SkipDryRunOnMissingResource=true]
 ```
+**What it does:**
+- `sync-wave` orders syncs: when the root app syncs, it applies resources in lower waves
+  before higher ones.
+- `source` is where to read from: this repo, branch `main`, folder `gitops/teams/team-a`.
+- `destination` is where to apply it. `https://kubernetes.default.svc` means "the cluster
+  Argo CD itself runs in", and `namespace` is the default for any resource without one.
+- `automated` turns on auto-sync with pruning and self-heal (P2-2).
+- `SkipDryRunOnMissingResource=true` lets the sync go ahead even if a resource's type (CRD)
+  isn't installed yet when Argo CD does its dry run, which matters for the ServiceMonitor
+  below.
 
 ## Step 2: The app
 Create `gitops/teams/team-a/podinfo.yaml`:
@@ -66,12 +76,19 @@ spec:
   selector: { app: podinfo }
   ports: [{ name: http, port: 9898, targetPort: http }]
 ```
+**What it does:**
+- The container port is *named* `http`, and the probes and the Service's `targetPort` refer
+  to it by name, so the number only lives in one place.
+- The Service carries the label `app: podinfo` on *itself* (under `metadata`), separately
+  from the `selector` that picks pods. You'll see why in Step 3.
+
 And `gitops/teams/team-a/kustomization.yaml`:
 ```yaml
 resources:
   - podinfo.yaml
 ```
-Commit, push, then `argocd app get root --refresh`.
+Commit, push, then `argocd app get root --refresh`. (Refresh `root`, not `team-a`: the
+`team-a` Application doesn't exist until root sees the new file in `gitops/apps/`.)
 
 **Check:** `kubectl -n team-a get pods` shows two podinfo pods `Running`.
 
@@ -82,6 +99,16 @@ curl -s localhost:9898 | head -5
 curl -s localhost:9898/metrics | grep -E '^http_request' | head
 kill %1
 ```
+**What it does:**
+- `port-forward svc/podinfo 9898` forwards local port 9898 to the Service's port 9898
+  (one number means the same on both sides). The trailing `&` runs it in the background
+  so you keep your prompt.
+- The first `curl` fetches the home page (podinfo returns JSON about itself).
+- `/metrics` is the Prometheus endpoint. `grep -E '^http_request'` keeps lines *starting*
+  with `http_request` (`^` = start of line), skipping the `# HELP` and `# TYPE` comments.
+- `kill %1` stops background job number 1 in this shell, i.e. the port-forward.
+  (`jobs` lists them.)
+
 Note the exact name of the request counter and which label holds the HTTP status code.
 You'll need both below.
 
@@ -98,11 +125,19 @@ spec:
   selector: { matchLabels: { app: podinfo } }
   endpoints: [{ port: http, interval: 15s }]
 ```
+**What it does:** `selector` matches *Services* by their labels (that's the label you put on
+the Service's metadata). `endpoints` says to scrape the Service port named `http` every 15
+seconds, on the default path `/metrics`. Prometheus then scrapes each pod behind the
+Service directly.
+
 Push, then open Prometheus:
 ```bash
 kubectl -n monitoring get svc | grep prometheus
 kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090 &
 ```
+**What it does:** the first line finds the Prometheus Service's name; the second forwards
+its port 9090 to your machine in the background, as above.
+
 Go to http://localhost:9090/targets and find `team-a/podinfo`.
 
 **Check:** the targets show up, but they're **DOWN** with a timeout. Before reading on,
@@ -126,6 +161,9 @@ spec:
         matchLabels: { kubernetes.io/metadata.name: monitoring }
     ports: [{ port: 9898 }]
 ```
+**What it does:** allows traffic into the podinfo pods from any pod in the `monitoring`
+namespace, on port 9898 only. It adds to the existing deny-all, as in C3.
+
 Add it to the kustomization, then push.
 
 **Check:** both targets go **UP** within a minute.
@@ -143,11 +181,21 @@ Generate some traffic, including some errors:
 kubectl -n team-a run traffic --image=busybox:1.37 -- sh -c \
   'while true; do wget -qO- http://podinfo:9898 >/dev/null; wget -qO- http://podinfo:9898/status/500 2>/dev/null; sleep 0.5; done'
 ```
+**What it does:** starts a pod in `team-a` (so the namespace's NetworkPolicy lets it in) that
+loops forever: one normal request, one request to `/status/500` (which podinfo answers with
+a 500 error), then a half-second pause. `2>/dev/null` hides wget's error message for the
+500. It's not `--rm`, so it keeps running until you delete it.
+
 In Grafana, create a dashboard with a panel showing **requests per second by status code**
 for team-a. Start from this query and swap in the names you found in step 2:
 ```
 sum by (status) (rate(http_requests_total{namespace="team-a"}[1m]))
 ```
+**What it does:** this is PromQL. `http_requests_total{namespace="team-a"}` selects the counter
+series for team-a; `[1m]` takes the last minute of samples; `rate(...)` turns them into a
+per-second value for each series; `sum by (status)` adds the series together, keeping one
+line per status code (so the two pods are combined).
+
 Add a second panel of your choice, for example p95 latency from the duration histogram.
 
 ## Step 6: Save the dashboard in git
@@ -163,6 +211,12 @@ configMapGenerator:
       disableNameSuffixHash: true
       labels: { grafana_dashboard: "1" }
 ```
+**What it does:** a `configMapGenerator` makes Kustomize build a ConfigMap from files, here
+with one key `dashboard.json` holding the file's contents. It's put in `monitoring`, where
+Grafana runs. Normally Kustomize adds a hash of the contents to the name (so pods restart when
+it changes); `disableNameSuffixHash` keeps the name fixed. `labels` adds the label Grafana
+looks for.
+
 Grafana's sidecar loads any ConfigMap with that label. Delete the dashboard in the Grafana
 UI, push, and **check** it comes back.
 
@@ -186,6 +240,15 @@ spec:
       annotations:
         summary: "podinfo is returning {{ $value | humanize }} errors/s"
 ```
+**What it does:**
+- A PrometheusRule is the Operator's way of handing alerting rules to Prometheus. Rules
+  sit in named `groups` that are evaluated together.
+- `expr` is the condition. `status=~"5.."` is a regex match: any status starting with `5`
+  followed by two characters. The alert is active while total 5xx errors/s is above 0.5.
+- `for: 1m` is how long `expr` must stay true before the alert moves from `Pending` to
+  `Firing`.
+- `labels` are attached to the alert; `annotations` are human-readable text. `{{ $value | humanize }}` inserts the current value, formatted.
+
 Fix the metric and label names if yours differ, add the file to the kustomization and push.
 
 The `traffic` pod sends about 2 errors per second, so the alert should fire. Check

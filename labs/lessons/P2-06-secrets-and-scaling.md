@@ -35,12 +35,26 @@ spec:
   syncPolicy:
     automated: { prune: true, selfHeal: true }
 ```
+**What it does:** an Application whose source is a Helm chart instead of a git folder.
+`repoURL` is the chart repository, `chart` the chart name, and `targetRevision` the chart
+version. `helm.valuesObject` holds the values you'd otherwise pass with `--set` (A11).
+`fullnameOverride` sets the name of the controller's Service, which `kubeseal` looks for
+by default.
+
 Push it, and install the `kubeseal` CLI:
 ```bash
 curl -sL https://github.com/bitnami/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz | tar xz kubeseal
 sudo install kubeseal /usr/local/bin/ && rm kubeseal
 kubeseal --fetch-cert | head -2
 ```
+**What it does:**
+- Downloads the release archive and extracts only the `kubeseal` file from it (naming a
+  file after `tar xz` limits extraction to that file).
+- `install` copies the binary into `/usr/local/bin/` and makes it executable in one step;
+  then the downloaded copy is removed.
+- `kubeseal --fetch-cert` asks the controller in the cluster for its public certificate.
+  Getting one back proves the controller is running and `kubeseal` can find it.
+
 **Check:** `--fetch-cert` prints the start of a certificate.
 
 ### Step 2: Seal a secret
@@ -52,6 +66,13 @@ kubectl -n team-a create secret generic podinfo-secret \
   --dry-run=client -o yaml | kubeseal -o yaml > gitops/teams/team-a/podinfo-sealed.yaml
 cat gitops/teams/team-a/podinfo-sealed.yaml
 ```
+**What it does:**
+- `create secret ... --dry-run=client -o yaml` produces the Secret's YAML without sending
+  it to the cluster, so the plain value never exists there or on disk.
+- `kubeseal -o yaml` reads that Secret from stdin, encrypts each value with the controller's
+  public key, and outputs a *SealedSecret* object as YAML, which is saved into team-a's folder.
+- `cat` shows the result: the `encryptedData` values are ciphertext.
+
 The value is now ciphertext and safe to commit.
 
 ### Step 3: Use it
@@ -61,6 +82,10 @@ Add `podinfo-sealed.yaml` to team-a's kustomization. In the podinfo container in
         envFrom:
         - secretRef: { name: podinfo-secret }
 ```
+This sets an environment variable for every key in the Secret (like `configMapRef` in B2).
+The controller decrypts the SealedSecret into a normal Secret named `podinfo-secret`, which
+is what the pod reads.
+
 Push.
 
 **Check:**
@@ -68,6 +93,9 @@ Push.
 kubectl -n team-a get sealedsecret,secret
 kubectl -n team-a port-forward svc/podinfo 9898 & sleep 2; curl -s localhost:9898 | grep message; kill %1
 ```
+The second line chains four commands with `;`: start the port-forward in the background,
+wait 2 seconds for it to connect, fetch podinfo's JSON and keep the `message` line, then stop
+the port-forward (see P2-4 for `&` and `kill %1`).
 
 ### Step 4: Back up the key
 If the cluster is rebuilt, a new controller gets a new key and **every sealed secret in git
@@ -76,6 +104,12 @@ becomes unreadable**. Back up the key somewhere outside git, such as a password 
 kubectl -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > ~/sealed-secrets-key.backup.yaml
 chmod 600 ~/sealed-secrets-key.backup.yaml
 ```
+**What it does:**
+- Finds the controller's key Secret(s) by their label and saves them, including the
+  private key, as YAML in your home directory. To restore, you'd `kubectl apply` this file
+  before starting the controller on a new cluster.
+- `chmod 600` makes the file readable and writable by you only.
+
 Never commit this file.
 
 ## Part 2: Autoscaling under GitOps
@@ -100,6 +134,10 @@ spec:
       name: cpu
       target: { type: Utilization, averageUtilization: 60 }
 ```
+**What it does:** the YAML form of B3's `kubectl autoscale`. `scaleTargetRef` names the
+Deployment to scale. The metric is the pods' CPU use, aiming for an average of 60% of their
+CPU *request* (podinfo requests `50m`).
+
 Add it to the kustomization and push.
 
 ### Step 6: Load it
@@ -109,6 +147,9 @@ for i in 1 2 3; do
 done
 kubectl -n team-a get hpa podinfo -w
 ```
+**What it does:** starts three load pods (`load1` to `load3`), each requesting podinfo in a
+tight loop as in B3, then watches the HPA.
+
 **Check:** replicas rise above 2, and `argocd app get team-a` stays `Synced` the whole time.
 Then delete the load pods with `kubectl -n team-a delete pod load1 load2 load3`, and also
 delete `traffic` if it's still running from P2-4.

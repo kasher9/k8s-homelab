@@ -15,6 +15,9 @@ From team-b, try to reach team-a's podinfo:
 kubectl -n team-b run probe --image=busybox:1.37 --rm -it --restart=Never -- \
   wget -qO- -T3 http://podinfo.team-a:9898
 ```
+**What it does:** a throwaway pod in `team-b` (see C1) requests podinfo by its
+`<service>.<namespace>` name, giving up after 3 seconds (`-T3`).
+
 **Check:** it times out. But a timeout alone doesn't prove *why*. It could be DNS, a typo or a
 crashed pod.
 
@@ -26,6 +29,15 @@ for p in $(kubectl -n kube-system get pods -l k8s-app=cilium -o name); do
   kubectl -n kube-system exec $p -c cilium-agent -- hubble observe --verdict DROPPED --namespace team-b --last 5
 done
 ```
+**What it does:**
+- `get pods -l k8s-app=cilium -o name` lists the Cilium agent pods (one per node) as
+  `pod/<name>`, a form `kubectl exec` accepts directly. The `for` loop visits each one.
+- `exec $p -c cilium-agent -- ...` runs a command in the pod's `cilium-agent` container
+  (`-c` picks the container; the pod has others).
+- `hubble observe` queries the flow log Cilium keeps: every connection it saw, with the
+  verdict. `--verdict DROPPED` keeps only blocked flows, `--namespace team-b` only flows to
+  or from that namespace, and `--last 5` the 5 most recent.
+
 Find your probe's flow. Note the **direction** (`EGRESS` or `INGRESS`) and the reason.
 
 **Check:** you can say which namespace's policy dropped it, and why it was that one and not
@@ -35,6 +47,8 @@ team-a's.
 ```bash
 kubectl run probe --image=busybox:1.37 --rm -it --restart=Never -- wget -qO- -T3 http://podinfo.team-a:9898
 ```
+**What it does:** the same probe, but from the `default` namespace, which has no policies.
+
 Run the Hubble loop again with `--namespace team-a`. **Check:** this time the drop is on the
 other side. Which one?
 
@@ -42,6 +56,8 @@ other side. Which one?
 ```bash
 kubectl -n kube-system port-forward svc/hubble-ui 12000:80
 ```
+**What it does:** forwards local port 12000 to the Hubble UI Service's port 80 (`local:remote`).
+
 Open http://localhost:12000, pick `team-a`, re-run the probes and watch the red lines appear.
 
 ## Part 2: Kyverno from Audit to Enforce
@@ -53,6 +69,13 @@ kubectl get policyreport -n team-a
 kubectl -n team-a run sloppy --image=nginx
 kubectl get policyreport -n team-a -o wide
 ```
+**What it does:**
+- `get clusterpolicy` lists Kyverno's cluster-wide policies and whether each is ready.
+- A *PolicyReport* is where Kyverno records, per namespace, which resources passed or failed
+  which policy. `-o wide` adds columns with the pass/fail/warn counts.
+- `run sloppy --image=nginx` creates a pod with an untagged image (meaning `:latest`) and
+  no resources, which breaks the rules on purpose.
+
 `sloppy` was **allowed**, because the policies are in Audit mode, but it now shows up as a
 failure in the report.
 
@@ -67,6 +90,14 @@ next time they're updated. Delete the offender and confirm the report is clean:
 kubectl -n team-a delete pod sloppy
 kubectl get policyreport -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" fail="}{.summary.fail}{"\n"}{end}' | grep -v 'fail=0'
 ```
+**What it does:**
+- The `jsonpath` uses a loop: `{range .items[*]}...{end}` repeats the middle part for every
+  report. For each one it prints the namespace, the literal text ` fail=`, the report's
+  failure count, and a newline (`{"\n"}`). The result is one line per report, like
+  `team-a fail=0`.
+- `grep -v 'fail=0'` *inverts* the match (`-v`), printing only lines that **don't** contain
+  `fail=0`, so only reports with failures are left.
+
 **Check:** that prints nothing, meaning no namespace has failures.
 
 Now edit `gitops/platform/policies/disallow-latest-tag.yaml`. Delete the
@@ -85,6 +116,10 @@ kubectl -n team-a run sloppy --image=nginx                  # denied
 kubectl -n team-a create deployment sloppy --image=nginx    # also denied
 kubectl run sloppy --image=nginx && kubectl delete pod sloppy   # allowed: default isn't a tenant namespace
 ```
+**What it does:** tries the same untagged image three ways: as a bare pod in `team-a`, as a
+Deployment in `team-a`, and as a pod in `default` (deleted again straight away if it's
+created).
+
 **Check:** the first two fail with your policy's message, and the third works.
 
 ## Before you move on

@@ -13,6 +13,13 @@ argocd app get root
 cat gitops/root-app.yaml | grep -A3 'source:'
 ls gitops/apps/
 ```
+**What it does:**
+- `argocd app get root` shows the root Application and the resources it manages, which
+  are themselves Applications.
+- The `grep -A3 'source:'` shows the `source:` block of the root app plus 3 lines: the repo
+  URL, the path it watches and the branch (`targetRevision`).
+- `ls gitops/apps/` lists the files in that path, one Application per file.
+
 The structure is:
 ```
 root  ──watches──▶  gitops/apps/*.yaml  (Application objects)
@@ -32,6 +39,12 @@ git push
 argocd app get platform --refresh
 kubectl -n team-a get resourcequota quota -o jsonpath='{.spec.hard.pods}'; echo
 ```
+**What it does:**
+- Commits and pushes the edit (see P2-1 for `commit -am`).
+- `--refresh` tells Argo CD to fetch git right now and compare, instead of waiting for its
+  next scheduled check.
+- The `kubectl` line reads the live quota's pod limit straight from the cluster.
+
 Argo CD checks git about every 3 minutes. `--refresh` makes it look now.
 
 **Check:** the quota shows `25`.
@@ -42,6 +55,11 @@ Now change it by hand, as someone might during an incident:
 kubectl -n team-a patch resourcequota quota --type merge -p '{"spec":{"hard":{"pods":"99"}}}'
 kubectl -n team-a get resourcequota quota -o jsonpath='{.spec.hard.pods}'; echo
 ```
+**What it does:** `--type merge` applies a *JSON merge patch*: the JSON is merged into the
+object, so only `spec.hard.pods` changes. (The other types are `strategic`, the default,
+which understands Kubernetes list semantics, and `json`, used in D2.) The second line reads
+the value back.
+
 Run the second command again a few times over ~10 seconds.
 
 **Check:** it goes back to `25` by itself. That's `selfHeal: true` in `gitops/apps/platform.yaml`.
@@ -58,8 +76,11 @@ data:
   owner: platform-team
   slack: "#team-a"
 ```
+(The quotes around `"#team-a"` matter: in YAML an unquoted `#` starts a comment.)
+
 Add `- namespaces/team-a-info.yaml` to `resources:` in `gitops/platform/kustomization.yaml`,
-then commit, push and refresh. **Check:** `kubectl -n team-a get cm platform-info` exists.
+then commit, push and refresh. This is a new file, so `git add` it before `git commit -am`.
+**Check:** `kubectl -n team-a get cm platform-info` exists.
 
 Now remove that line from `kustomization.yaml` (you can keep the file), commit, push and
 refresh. **Check:** the ConfigMap is gone. That's `prune: true`.
@@ -72,11 +93,20 @@ git revert --no-edit <hash-of-the-quota-commit>
 git push
 argocd app get platform --refresh
 ```
+**What it does:**
+- `git log --oneline -5` lists the last 5 commits, one per line, with their short hashes.
+- `git revert <hash>` makes a *new* commit that undoes the changes from that one. History
+  isn't rewritten, so it's safe on a shared branch. `--no-edit` accepts the default commit
+  message instead of opening an editor.
+- Push and refresh so Argo CD applies it.
+
 **Check:** the quota is back to `20`, and `git log` shows both the change and its revert.
 Now try Argo CD's own rollback and read the error:
 ```bash
 argocd app rollback platform
 ```
+**What it does:** asks Argo CD to re-deploy the app at an earlier entry in its own sync
+history (see `argocd app history platform`), instead of what git currently says.
 
 ## Before you move on
 1. What does this workflow give you that `kubectl apply` from your laptop doesn't? Think
